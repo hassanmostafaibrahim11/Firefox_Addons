@@ -1,4 +1,4 @@
-# [Repo name]
+# Firefox_Addons
 
 Two small Firefox projects in one repo.
 
@@ -8,8 +8,7 @@ A Firefox extension to control the media playing in the current tab: volume up/d
 ## Space Theme
 A soft light-pink theme with a dreamy night sky: twinkling stars and gently animated space objects.
 
-## Install
-[Add the AMO link, or: load the folder via about:debugging -> This Firefox -> Load Temporary Add-on]
+
 
 ## License
-[MIT / your choice]
+MIT 
