@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+# Starts Firefox with a random built-in "Firefox" wallpaper (light set in light mode, dark set in dark mode).
+#   firefox-wp [firefox args]      pick a wallpaper, then start Firefox
+#   firefox-wp --install           make your Firefox launcher (.desktop) use this script
+#   firefox-wp --uninstall         remove the launcher override and the user.js block
+#   firefox-wp --pick              only print the wallpaper that would be chosen
+#   firefox-wp --live              change the wallpaper whenever the theme changes, without restarting
+set -u
+PROFILE="${FIREFOX_PROFILE:-$HOME/.config/mozilla/firefox/nnzg56fy.default-release}"
+PREF="browser.newtabpage.activity-stream.newtabWallpapers.wallpaper"
+BEGIN="// BEGIN firefox-wp"; END="// END firefox-wp"
+
+LIGHT=(firefox-fireworks-light firefox-seasonal-winter-light firefox-seasonal-summer-light firefox-orange
+       firefox-desert-light firefox-g-light firefox-d firefox-a-light firefox-b-light firefox-bold firefox-c firefox-f)
+DARK=(firefox-fireworks-dark firefox-seasonal-winter-dark firefox-seasonal-summer-dark firefox-g-dark
+      firefox-c-dark firefox-d-dark firefox-desert-dark firefox-a firefox-b firefox-e Wrexham)
+# Default: match your light/dark mode. To pick from all of them: FXWP_MATCH_THEME=0.
+# Exception: if the active Firefox theme is Kaaba, Madinah, Midnight or Night, use your own image
+# from $IMAGES whose file name contains that word.
+IMAGES="${FXWP_IMAGES:-$HOME/Pictures/firefox-wp}"
+
+# Firefox's own theme decides (toolbar-theme: 0 dark, 1 light); otherwise follow the system.
+is_dark() {
+  local cs gt tt
+  tt=${FXWP_TOOLBAR:-$(sed -n 's/^user_pref("browser.theme.toolbar-theme", \([0-9]\));.*/\1/p' "$PROFILE/prefs.js" 2>/dev/null | tail -1)}
+  [[ $tt == 0 ]] && return 0
+  [[ $tt == 1 ]] && return 1
+  cs=$(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null || true)
+  gt=$(gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null || true)
+  [[ "$cs" == *prefer-dark* ]] && return 0
+  [[ "$cs" == *prefer-light* ]] && return 1
+  [[ "${gt,,}" == *dark* ]]            # color-scheme 'default': fall back to the GTK theme name
+}
+pick() {
+  if [[ "${FXWP_MATCH_THEME:-1}" != 1 ]]; then printf '%s\n' "${LIGHT[@]}" "${DARK[@]}" | shuf -n1; return; fi
+  if is_dark; then printf '%s\n' "${DARK[@]}"; else printf '%s\n' "${LIGHT[@]}"; fi | shuf -n1
+}
+
+active_theme() {
+  [[ -n "${FXWP_THEME:-}" ]] && { echo "$FXWP_THEME"; return; }
+  sed -n 's/^user_pref("extensions.activeThemeID", "\(.*\)");.*/\1/p' "$PROFILE/prefs.js" 2>/dev/null | tail -1
+}
+# prints "kaaba", "madinah", "midnight" or "night" when the active theme is one of them
+special_theme() {
+  local t; t=$(active_theme); t=${t,,}
+  case "$t" in *kaaba*) echo kaaba ;; *madinah*) echo madinah ;; *midnight*) echo midnight ;; *night*) echo night ;; esac
+}
+find_image() {   # $1 = kaaba | madinah | midnight | night
+  local pat=(-iname "*$1*"); [[ $1 == kaaba ]] && pat=(\( -iname '*kaaba*' -o -iname '*كعبة*' \))
+  [[ $1 == night || $1 == midnight ]] && pat=(-iname "*aqsa-$1*")
+  find -L "$IMAGES" -maxdepth 1 -type f "${pat[@]}" 2>/dev/null | shuf -n1
+}
+# Puts the image into Firefox's "Your images" library and prints its file name there.
+import_image() {   # $1 = image, $2 = theme key
+  local lib="$PROFILE/wallpaper/library" mode=light n=9001 f name=""
+  is_dark && mode=dark
+  case $2 in madinah) n=9002 ;; midnight) n=9003 ;; night) n=9004 ;; esac
+  mkdir -p "$lib" || return 1
+  for f in "$lib"/v1-custom-$mode-*; do   # already there? reuse it
+    [[ -f "$f" && "$f" != *.txt ]] && cmp -s "$1" "$f" && { name=${f##*/}; break; }
+  done
+  if [[ -z "$name" ]]; then
+    name="v1-custom-$mode-center-$n-00000000-0000-4000-8000-00000000$n"
+    cp -f "$1" "$lib/$name" || return 1
+  fi
+  cp -f "$lib/$name" "$PROFILE/wallpaper/$name" || return 1   # older New Tab reads it from here
+  echo "$name"
+}
+pref_line() { echo "user_pref(\"browser.newtabpage.activity-stream.$1\", $2);"; }
+
+find_firefox() {
+  local c
+  for c in "${FIREFOX_BIN:-}" "$HOME/firefox/firefox" /opt/firefox/firefox "$HOME/.local/firefox/firefox" "$HOME/.local/opt/firefox/firefox" /usr/local/bin/firefox /usr/bin/firefox; do
+    [[ -n "$c" && -x "$c" ]] && { echo "$c"; return; }
+  done
+  # last resort: PATH, but never ourselves
+  command -v -a firefox 2>/dev/null | grep -v -x "$(readlink -f "$0")" | head -1
+}
+strip_block() { [[ -f "$PROFILE/user.js" ]] && sed -i "\%^$BEGIN\$%,\%^$END\$%d" "$PROFILE/user.js"; }
+
+# Chooses the wallpaper for the active theme and saves it in user.js. Sets w, custom, mode.
+apply_wallpaper() {
+  local s img
+  mode=""
+  w=""; custom=""; s=$(special_theme)
+  if [[ -n "$s" ]]; then
+    img=$(find_image "$s")
+    if [[ -n "$img" ]] && custom=$(import_image "$img" "$s"); then w=custom
+    else echo "firefox-wp: no '$s' image in $IMAGES, using a normal wallpaper" >&2; fi
+  fi
+  [[ -n "$w" ]] || w=$(pick)
+  strip_block
+  {
+    echo "$BEGIN"; echo "user_pref(\"$PREF\", \"$w\");"
+    if [[ $w == custom ]]; then
+      mode=light; [[ $custom == v1-custom-dark-* ]] && mode=dark
+      pref_line newtabWallpapers.customWallpaper.enabled true
+      pref_line newtabWallpapers.user.enabled true
+      pref_line newtabWallpapers.customWallpaper.uuid "\"$custom\""
+      pref_line newtabWallpapers.customWallpaper.theme "\"$mode\""
+      pref_line newtabWallpapers.customWallpaper.position '"center"'
+    fi
+    echo "$END"
+  } >> "$PROFILE/user.js"
+}
+AUTOCFG_MARK="// firefox-wp autoconfig"
+app_dir() {   # the folder that holds Firefox's omni.ja
+  local d; d=$(dirname "$(readlink -f "$(find_firefox)")")
+  for d in "$d" /usr/lib/firefox /usr/lib64/firefox /opt/firefox; do
+    [[ -f "$d/omni.ja" ]] && { echo "$d"; return; }
+  done
+  return 1
+}
+put() {   # $1 = destination, content on stdin; uses sudo only if needed
+  if mkdir -p "$(dirname "$1")" 2>/dev/null && [[ -w "$(dirname "$1")" ]]; then cat > "$1"
+  else sudo mkdir -p "$(dirname "$1")" && sudo tee "$1" >/dev/null; fi
+}
+install_live() {
+  local d me js_me js_prof
+  d=$(app_dir) || { echo "firefox-wp: can't find Firefox's folder (snap/flatpak are not supported)" >&2; return 1; }
+  if [[ -f "$d/defaults/pref/autoconfig.js" ]] && ! grep -q "firefox-wp" "$d/defaults/pref/autoconfig.js"; then
+    echo "firefox-wp: $d already has another autoconfig.js, not touching it" >&2; return 1
+  fi
+  me=$(readlink -f "$0"); js_me=${me//\\/\\\\}; js_me=${js_me//\"/\\\"}
+  js_prof=$(readlink -f "$PROFILE"); js_prof=${js_prof//\\/\\\\}; js_prof=${js_prof//\"/\\\"}
+  put "$d/defaults/pref/autoconfig.js" <<EOF || return 1
+$AUTOCFG_MARK
+pref("general.config.filename", "firefox-wp.cfg");
+pref("general.config.obscure_value", 0);
+pref("general.config.sandbox_enabled", false);
+EOF
+  put "$d/firefox-wp.cfg" <<EOF || return 1
+$AUTOCFG_MARK
+(() => {
+  const SCRIPT = "$js_me", PROFILE = "$js_prof";
+  if (Services.dirsvc.get("ProfD", Ci.nsIFile).path !== PROFILE) return;
+  const P = Services.prefs, AS = "browser.newtabpage.activity-stream.";
+  const timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
+  const run = () => {
+    const out = PROFILE + "/firefox-wp.out";
+    const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
+    file.initWithPath(SCRIPT);
+    const proc = Cc["@mozilla.org/process/util;1"].createInstance(Ci.nsIProcess);
+    proc.init(file);
+    const args = ["--apply", P.getStringPref("extensions.activeThemeID", ""),
+                  String(P.getIntPref("browser.theme.toolbar-theme", 2)), out];
+    proc.runwAsync(args, args.length, { observe: async (_, topic) => {
+      if (topic !== "process-finished") return;
+      const { IOUtils } = Cu.getGlobalForObject(Services);
+      const [w, custom, mode] = (await IOUtils.readUTF8(out)).trim().split("|");
+      if (w === "custom") {
+        P.setBoolPref(AS + "newtabWallpapers.customWallpaper.enabled", true);
+        P.setBoolPref(AS + "newtabWallpapers.user.enabled", true);
+        P.setStringPref(AS + "newtabWallpapers.customWallpaper.theme", mode);
+        P.setStringPref(AS + "newtabWallpapers.customWallpaper.position", "center");
+        P.setStringPref(AS + "newtabWallpapers.customWallpaper.uuid", custom);
+      }
+      P.setStringPref(AS + "newtabWallpapers.wallpaper", w);
+    }});
+  };
+  // wait a moment so Firefox finishes applying the new theme (light/dark)
+  const later = () => timer.initWithCallback(run, 1500, Ci.nsITimer.TYPE_ONE_SHOT);
+  P.addObserver("extensions.activeThemeID", later);
+  P.addObserver("browser.theme.toolbar-theme", later);
+})();
+EOF
+  chmod +x "$me"
+  echo "live mode installed in $d. Close Firefox completely, then open it again."
+}
+
+case "${1:-}" in
+  --apply)   # used by live mode: <theme id> <toolbar-theme> <output file>
+    FXWP_THEME=${2:-}; FXWP_TOOLBAR=${3:-}
+    apply_wallpaper; echo "$w|$custom|$mode" > "$4"; exit 0 ;;
+  --live) install_live; exit ;;
+  --pick) pick; exit 0 ;;
+  --uninstall)
+    strip_block
+    if d=$(app_dir) && grep -q "firefox-wp" "$d/firefox-wp.cfg" 2>/dev/null; then
+      if [[ -w "$d" ]]; then rm -f "$d/firefox-wp.cfg" "$d/defaults/pref/autoconfig.js"
+      else sudo rm -f "$d/firefox-wp.cfg" "$d/defaults/pref/autoconfig.js"; fi
+    fi
+    rm -f "$HOME"/.local/share/applications/firefox*.desktop.fxwp-marker 2>/dev/null
+    for f in "$HOME"/.local/share/applications/*.fxwp-bak; do [[ -e "$f" ]] && rm -f "${f%.fxwp-bak}" && mv -f "$f" "${f%.fxwp-bak}"; done
+    echo "removed user.js block and restored launcher backups"; exit 0 ;;
+  --install)
+    me=$(readlink -f "$0"); apps="$HOME/.local/share/applications"; mkdir -p "$apps"; n=0
+    # one entry per desktop-file name; a file you already have in ~/.local wins over the system one
+    declare -A seen
+    for src in "$apps"/firefox*.desktop /usr/local/share/applications/firefox*.desktop /usr/share/applications/firefox*.desktop; do
+      [[ -f "$src" ]] || continue; base=$(basename "$src"); [[ -n "${seen[$base]:-}" ]] && continue; seen[$base]=1
+      dst="$apps/$base"
+      if [[ -f "$dst" && ! -e "$dst.fxwp-bak" ]]; then cp "$dst" "$dst.fxwp-bak"; fi   # back up your original first
+      src_for_edit="$src"; [[ -f "$dst.fxwp-bak" ]] && src_for_edit="$dst.fxwp-bak"       # always edit from the original
+      sed -E "s|^Exec=[^ ]*firefox[^ ]*|Exec=$me|" "$src_for_edit" > "$dst.tmp" || { echo "FAILED to prepare $dst" >&2; continue; }
+      # replace the file itself (works even if the old file is root-owned/read-only, because the folder is yours)
+      if rm -f "$dst" 2>/dev/null && mv -f "$dst.tmp" "$dst" 2>/dev/null; then
+        echo "updated $dst  (backup: $dst.fxwp-bak)"; n=$((n+1))
+      else
+        rm -f "$dst.tmp"; echo "FAILED to write $dst. Check: ls -l $dst ; lsattr $dst   (fix: sudo chown \"\$USER\": $dst)" >&2
+      fi
+    done
+    ((n)) || echo "No firefox .desktop file found. Point your launcher at: $me"
+    update-desktop-database "$apps" 2>/dev/null; exit 0 ;;
+esac
+
+if [[ -d "$PROFILE" ]] && ! pgrep -x firefox >/dev/null 2>&1 && ! pgrep -x firefox-bin >/dev/null 2>&1; then
+  apply_wallpaper
+fi
+ff=$(find_firefox)
+[[ -n "$ff" ]] || { echo "firefox-wp: Firefox binary not found. Run: FIREFOX_BIN=/path/to/firefox firefox-wp" >&2; exit 1; }
+exec "$ff" "$@"
