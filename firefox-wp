@@ -212,3 +212,4 @@ fi
 ff=$(find_firefox)
 [[ -n "$ff" ]] || { echo "firefox-wp: Firefox binary not found. Run: FIREFOX_BIN=/path/to/firefox firefox-wp" >&2; exit 1; }
 exec "$ff" "$@"
+
