@@ -5,7 +5,7 @@
 #   firefox-wp --uninstall         remove the launcher override and the user.js block
 #   firefox-wp --pick              only print the wallpaper that would be chosen
 #   firefox-wp --live              change the wallpaper whenever the theme changes, without restarting
-set -usadd
+set -u
 PROFILE="${FIREFOX_PROFILE:-$HOME/.config/mozilla/firefox/nnzg56fy.default-release}"
 PREF="browser.newtabpage.activity-stream.newtabWallpapers.wallpaper"
 BEGIN="// BEGIN firefox-wp"; END="// END firefox-wp"
